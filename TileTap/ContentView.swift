@@ -7,6 +7,40 @@
 
 import SwiftUI
 
+enum DifficultyMode: String, CaseIterable {
+    case easy = "Easy"
+    case medium = "Medium"
+    case hard = "Hard"
+
+    var gridSize: Int {
+        switch self {
+        case .easy: return 2
+        case .medium: return 3
+        case .hard: return 4
+        }
+    }
+
+    var totalSquares: Int {
+        return gridSize * gridSize
+    }
+
+    var maxNumber: Int {
+        switch self {
+        case .easy: return 4
+        case .medium: return 6
+        case .hard: return 9
+        }
+    }
+
+    var countdownTime: Double {
+        switch self {
+        case .easy: return 3.0
+        case .medium: return 5.0
+        case .hard: return 7.0
+        }
+    }
+}
+
 extension Color {
     init(hex: String) {
         let hex = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
@@ -31,12 +65,16 @@ extension Color {
 }
 
 struct ContentView: View {
+    @State private var difficulty: DifficultyMode = .medium
     @State private var squares: [Int?] = Array(repeating: nil, count: 9)
     @State private var gameStarted = false
     @State private var completedSquares: [Bool] = Array(repeating: false, count: 9)
     @State private var nextExpectedNumber = 1
     @State private var wrongTapSquare: Int? = nil
     @State private var showOrangeFlash = false
+    @State private var timeRemaining: Double = 5.0
+    @State private var timer: Timer? = nil
+    @State private var isGameFrozen = false
 
     var body: some View {
         ZStack {
@@ -47,19 +85,39 @@ struct ContentView: View {
                     .animation(.easeInOut(duration: 0.2), value: showOrangeFlash)
             }
 
+
             VStack {
                 VStack(spacing: 20) {
                     Text("TileTap Game")
                         .font(.largeTitle)
                         .fontWeight(.bold)
 
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 10) {
-                    ForEach(0..<9, id: \.self) { index in
+                    if gameStarted {
+                        Text("Time: \(Int(timeRemaining))")
+                            .font(.title)
+                            .fontWeight(.semibold)
+                            .foregroundColor(timeRemaining <= 1.0 ? .red : .primary)
+                    }
+
+                    // Difficulty selector
+                    Picker("Difficulty", selection: $difficulty) {
+                        ForEach(DifficultyMode.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(SegmentedPickerStyle())
+                    .padding(.horizontal)
+                    .onChange(of: difficulty) { _ in
+                        resizeArraysForDifficulty()
+                    }
+
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: difficulty.gridSize), spacing: 10) {
+                    ForEach(0..<difficulty.totalSquares, id: \.self) { index in
                         Rectangle()
                             .fill(getSquareColor(for: index))
                             .frame(width: 80, height: 80)
                             .overlay(
-                                Text(squares[index] != nil ? "\(squares[index]!)" : "")
+                                Text(index < squares.count && squares[index] != nil ? "\(squares[index]!)" : "")
                                     .font(.title)
                                     .fontWeight(.bold)
                                     .foregroundColor(.white)
@@ -76,7 +134,7 @@ struct ContentView: View {
 
                 Spacer()
 
-                Button("Start Game") {
+                Button(isGameFrozen ? "Restart Game" : "Start Game") {
                     startGame()
                 }
                 .padding()
@@ -87,18 +145,38 @@ struct ContentView: View {
                 .padding(.bottom, 50)
             }
             .padding()
+            .onAppear {
+                resizeArraysForDifficulty()
+            }
     }
     }
 
-    private func startGame() {
-        squares = Array(repeating: nil, count: 9)
-        completedSquares = Array(repeating: false, count: 9)
+    private func resizeArraysForDifficulty() {
+        stopTimer()
+        squares = Array(repeating: nil, count: difficulty.totalSquares)
+        completedSquares = Array(repeating: false, count: difficulty.totalSquares)
         nextExpectedNumber = 1
         wrongTapSquare = nil
         showOrangeFlash = false
+        isGameFrozen = false
+        gameStarted = false
+        timeRemaining = difficulty.countdownTime
+    }
 
-        let randomIndices = Array(0..<9).shuffled().prefix(5)
-        let numbers = Array(1...5)
+    private func startGame() {
+        squares = Array(repeating: nil, count: difficulty.totalSquares)
+        completedSquares = Array(repeating: false, count: difficulty.totalSquares)
+        nextExpectedNumber = 1
+        wrongTapSquare = nil
+        showOrangeFlash = false
+        isGameFrozen = false
+
+        stopTimer()
+        timeRemaining = difficulty.countdownTime
+        startTimer()
+
+        let randomIndices = Array(0..<difficulty.totalSquares).shuffled().prefix(difficulty.maxNumber)
+        let numbers = Array(1...difficulty.maxNumber)
 
         for (i, index) in randomIndices.enumerated() {
             squares[index] = numbers[i]
@@ -108,14 +186,18 @@ struct ContentView: View {
     }
 
     private func tapSquare(at index: Int) {
-        guard let number = squares[index], !completedSquares[index] else { return }
+        guard !isGameFrozen, index < squares.count && index < completedSquares.count,
+              let number = squares[index], !completedSquares[index] else { return }
 
         if number == nextExpectedNumber {
             completedSquares[index] = true
             nextExpectedNumber += 1
 
             // Check if sequence is complete
-            if nextExpectedNumber > 5 {
+            if nextExpectedNumber > difficulty.maxNumber {
+                // Stop current timer
+                stopTimer()
+
                 // Flash green background
                 showOrangeFlash = true
 
@@ -136,6 +218,10 @@ struct ContentView: View {
     }
 
     private func getSquareColor(for index: Int) -> Color {
+        guard index < squares.count && index < completedSquares.count else {
+            return Color.gray.opacity(0.3)
+        }
+
         if wrongTapSquare == index {
             return Color.red
         } else if completedSquares[index] {
@@ -145,6 +231,27 @@ struct ContentView: View {
         } else {
             return Color.gray.opacity(0.3)
         }
+    }
+
+    private func startTimer() {
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            if timeRemaining > 0 {
+                timeRemaining -= 0.1
+            } else {
+                freezeGame()
+            }
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func freezeGame() {
+        stopTimer()
+        isGameFrozen = true
+        timeRemaining = 0
     }
 }
 
